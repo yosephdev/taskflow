@@ -1,0 +1,121 @@
+// TaskFlow data model.
+// Tenancy rule: every tenant-owned row hangs off an Organization. The service
+// layer scopes every query by a Membership the actor holds, so no query can
+// ever cross an org boundary. Indexes mirror those access paths.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions      Session[]
+  memberships   Membership[]
+  assignedTasks Task[]       @relation("TaskAssignee")
+  createdTasks  Task[]       @relation("TaskCreator")
+}
+
+// Server-side session. We store only the SHA-256 hash of the token; the raw
+// token lives in the user's httpOnly cookie and never touches the database.
+model Session {
+  id          String   @id @default(cuid())
+  hashedToken String   @unique
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+
+  memberships Membership[]
+  projects    Project[]
+}
+
+model Membership {
+  id      String       @id @default(cuid())
+  role    Role         @default(MEMBER)
+  userId  String
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  @@unique([userId, orgId])
+  @@index([orgId])
+}
+
+model Project {
+  id        String   @id @default(cuid())
+  name      String
+  key       String // short human key, e.g. "ENG" — unique within an org
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  tasks Task[]
+
+  @@unique([orgId, key])
+  @@index([orgId])
+}
+
+model Task {
+  id          String     @id @default(cuid())
+  title       String
+  description String?
+  status      TaskStatus @default(TODO)
+  priority    Priority   @default(MEDIUM)
+  // Fractional position for cheap drag-and-drop reordering within a status.
+  position    Float      @default(1000)
+
+  projectId  String
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assigneeId String?
+  assignee   User?   @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  createdById String
+  createdBy   User   @relation("TaskCreator", fields: [createdById], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Board queries fetch one project's tasks grouped by status, ordered by position.
+  @@index([projectId, status, position])
+  @@index([assigneeId])
+}
