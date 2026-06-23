@@ -1,4 +1,4 @@
-// TaskFlow data model.
+// Pulse data model.
 // Tenancy rule: every tenant-owned row hangs off an Organization. The service
 // layer scopes every query by a Membership the actor holds, so no query can
 // ever cross an org boundary. Indexes mirror those access paths.
@@ -21,17 +21,16 @@ enum Role {
   MEMBER
 }
 
-enum TaskStatus {
-  TODO
-  IN_PROGRESS
-  DONE
+enum EventType {
+  PAGEVIEW
+  SIGNUP
+  PURCHASE
 }
 
-enum Priority {
-  LOW
-  MEDIUM
-  HIGH
-  URGENT
+enum Device {
+  DESKTOP
+  MOBILE
+  TABLET
 }
 
 model User {
@@ -42,10 +41,8 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  sessions      Session[]
-  memberships   Membership[]
-  assignedTasks Task[]       @relation("TaskAssignee")
-  createdTasks  Task[]       @relation("TaskCreator")
+  sessions    Session[]
+  memberships Membership[]
 }
 
 // Server-side session. We store only the SHA-256 hash of the token; the raw
@@ -66,59 +63,41 @@ model Organization {
   id        String   @id @default(cuid())
   name      String
   slug      String   @unique
+  domain    String? // the property being tracked, e.g. "acme.com"
   createdAt DateTime @default(now())
 
   memberships Membership[]
-  projects    Project[]
+  events      Event[]
 }
 
 model Membership {
-  id      String       @id @default(cuid())
-  role    Role         @default(MEMBER)
-  userId  String
-  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  orgId   String
-  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  createdAt DateTime   @default(now())
+  id        String       @id @default(cuid())
+  role      Role         @default(MEMBER)
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
 
   @@unique([userId, orgId])
   @@index([orgId])
 }
 
-model Project {
-  id        String   @id @default(cuid())
-  name      String
-  key       String // short human key, e.g. "ENG" — unique within an org
-  orgId     String
-  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+// A single analytics event for a tracked property. The dashboard aggregates
+// these into KPIs and time series. Revenue is stored in integer cents.
+model Event {
+  id          String    @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  type        EventType
+  path        String    @default("/")
+  source      String    @default("Direct")
+  country     String    @default("Unknown")
+  device      Device    @default(DESKTOP)
+  revenueCents Int      @default(0)
+  createdAt   DateTime  @default(now())
 
-  tasks Task[]
-
-  @@unique([orgId, key])
-  @@index([orgId])
-}
-
-model Task {
-  id          String     @id @default(cuid())
-  title       String
-  description String?
-  status      TaskStatus @default(TODO)
-  priority    Priority   @default(MEDIUM)
-  // Fractional position for cheap drag-and-drop reordering within a status.
-  position    Float      @default(1000)
-
-  projectId  String
-  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  assigneeId String?
-  assignee   User?   @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  createdById String
-  createdBy   User   @relation("TaskCreator", fields: [createdById], references: [id])
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Board queries fetch one project's tasks grouped by status, ordered by position.
-  @@index([projectId, status, position])
-  @@index([assigneeId])
+  // Dashboard queries scan one org's events within a time window, often by type.
+  @@index([orgId, createdAt])
+  @@index([orgId, type, createdAt])
 }
